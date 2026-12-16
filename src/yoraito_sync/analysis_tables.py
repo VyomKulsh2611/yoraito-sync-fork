@@ -181,6 +181,12 @@ def _has_ledger(store: SnapshotStore, tenant_id: str) -> bool:
     return bool(store.current(tenant_id, "general_ledger"))
 
 
+def _ledger_columns(store: SnapshotStore, tenant_id: str) -> set[str]:
+    """The columns of the company's stored general ledger. A ledger synced before a column was added to the schema
+    does not have it (department_id and department_name came later than class and location)."""
+    return set(store.sql(tenant_id, "SELECT * FROM general_ledger LIMIT 0").column_names)
+
+
 def _label(code: str | None, name: str | None) -> str:
     return f"{code} {name}".strip() if code else (name or "")
 
@@ -927,15 +933,20 @@ def segment_pnl(store: SnapshotStore, tenant_id: str, today: date, fiscal_start_
         return None
     fy_start, _, _ = _fiscal_months(today, fiscal_start_month)
     _, ytd_end, _ = _fiscal_months(today, fiscal_start_month)
-    lines = store.sql(tenant_id, """
+    # A ledger synced before the department columns existed reads as having no departments, not as an error.
+    have = _ledger_columns(store, tenant_id)
+    dept_id = "department_id" if "department_id" in have else "CAST(NULL AS VARCHAR) AS department_id"
+    dept_name = ("any_value(department_name)" if "department_name" in have else "CAST(NULL AS VARCHAR)") + " AS department_name"
+    group_dept = "department_id, " if "department_id" in have else ""
+    lines = store.sql(tenant_id, f"""
         SELECT class_id, any_value(class_name) AS class_name,
-               department_id, any_value(department_name) AS department_name,
+               {dept_id}, {dept_name},
                location_id, any_value(location_name) AS location_name,
                account_classification AS cls,
                sum(CASE WHEN account_classification = 'Revenue' THEN credit - debit ELSE debit - credit END) AS amount
         FROM general_ledger
         WHERE transaction_date BETWEEN ? AND ? AND account_classification IN ('Revenue', 'Expense')
-        GROUP BY class_id, department_id, location_id, account_classification
+        GROUP BY class_id, {group_dept}location_id, account_classification
     """, [fy_start, ytd_end]).to_pylist()
     dimensions = (
         ("Class", "class_id", "class_name", "class"),

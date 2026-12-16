@@ -35,6 +35,7 @@ from a company's own ledger have nothing to read for a group and are refused.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 
@@ -42,6 +43,8 @@ from yoraito_core.consolidation.group import GROUP_PREFIX
 from yoraito_core.storage import SnapshotStore
 
 from . import analysis_tables, excel, report_tables, systems
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -285,6 +288,11 @@ def availability(store: SnapshotStore, tenant_id: str, through: date, fiscal_sta
                     table = analysis_tables.analysis_table(store, tenant_id, t.table, through, fiscal_start_month)
                 except (KeyError, ValueError):  # as the /tables route
                     table = None
+                except Exception as exc:  # one table that cannot be read must not take the whole list down
+                    log.warning("template %s for %s could not be read: %s", t.id, tenant_id, type(exc).__name__)
+                    out[t.id] = (False, "its table could not be read from the stored books; sync again, "
+                                        "and report it if this stays")
+                    continue
                 if table is not None:
                     out[t.id] = (True, None)
                 elif t.table == "transaction-list":

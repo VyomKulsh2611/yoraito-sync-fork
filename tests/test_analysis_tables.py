@@ -551,3 +551,38 @@ def test_segment_pnl_by_class_and_location(demo):
     assert by_key(table, "class:cls-retail")["Revenue"] == 24492.06
     assert by_key(table, "location:total")["Revenue"] == 61230.15
     assert {"Class", "Location"} <= {r["Section"] for r in table["rows"]}
+
+
+def _drop_ledger_columns(store, tenant_id, names):
+    """Rewrite the stored general ledger without ``names``: a ledger synced before those columns joined the schema."""
+    import pyarrow.parquet as pq
+
+    for info in store.current(tenant_id, "general_ledger"):
+        path = store._path(info)
+        table = pq.read_table(path)
+        pq.write_table(table.drop_columns([n for n in names if n in table.column_names]), path)
+
+
+def test_segment_pnl_reads_a_ledger_synced_before_the_department_columns(demo):
+    before = analysis_table(demo, "demo", "segment-pnl", TODAY, 1)
+    _drop_ledger_columns(demo, "demo", ["department_id", "department_name"])
+    after = analysis_table(demo, "demo", "segment-pnl", TODAY, 1)
+    assert after == before  # the demo has no departments: the same table, not an error
+    found = templates.availability(demo, "demo", TODAY, 1)
+    assert found["segment-pnl"] == (True, None)
+
+
+def test_one_table_that_fails_leaves_the_other_templates_listed(demo, monkeypatch):
+    import yoraito_sync.analysis_tables as at
+
+    real = at.analysis_table
+
+    def broken(store, tenant_id, table, *args, **kwargs):
+        if table == "segment-pnl":
+            raise RuntimeError("Binder Error")
+        return real(store, tenant_id, table, *args, **kwargs)
+
+    monkeypatch.setattr(at, "analysis_table", broken)
+    found = templates.availability(demo, "demo", TODAY, 1)
+    assert found["segment-pnl"][0] is False and "could not be read" in found["segment-pnl"][1]
+    assert found["cash-movement"] == (True, None)
